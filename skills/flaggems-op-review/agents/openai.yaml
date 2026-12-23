@@ -1,0 +1,4 @@
+interface:
+  display_name: "算子生成后 Review"
+  short_description: "审查生成算子的语义、注册、测试设计与性能证据，给出具体修复建议"
+  default_prompt: "使用 $flaggems-op-review 审查当前算子产物，区分已确认缺陷、待验证项和性能证据。"

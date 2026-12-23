@@ -1,0 +1,71 @@
+# Template: conf/operators.yaml entry + PR body
+
+## operators.yaml entry (one per overload, casefold-sorted by id)
+
+```yaml
+- id: <op>
+  description: '<one or two lines, matches what the code actually does>'
+  for:
+  - <op>
+  labels:
+  - aten
+  - pointwise
+  - KernelGen
+  kind:
+  - Tensor
+  stages:
+  - alpha: '5.4'
+- id: <op>_out
+  description: A variant of `<op>()` that assigns the output to the `out` tensor.
+  for:
+  - <op>.out
+  labels:
+  - aten
+  - pointwise
+  - KernelGen
+  kind:
+  - Tensor
+  stages:
+  - alpha: '5.4'
+```
+
+- Omit the `_out` block when that overload is not included in the task or does not exist in ATen
+- Adjust `labels` category (`pointwise`/`reduction`/...) and `kind` (`Math`/`Tensor`/`NeuralNetwork`/...) by op family — copy from the closest sibling op already in the file
+- After inserting, ALWAYS run `python tools/ci_checks/sort_exports.py --fix`
+
+## PR body (follows .github/PULL_REQUEST_TEMPLATE.md)
+
+```markdown
+### PR Category
+Operator
+
+### Type of Change
+New Feature
+
+### Description
+Add/update `<op>` and the included related overloads: <describe actual computation/reuse, registrations and behavior>. State KernelGen or other generation provenance only when verified.
+
+### Issue
+- Associated with KernelGen operator integration task
+
+### Progress
+- [ ] Required accuracy cases executed (tests/test_<op>.py; include overload/dtype/branch/output coverage and skips)
+- [ ] Benchmark executed against the submitted implementation (benchmark/test_<op>.py)
+- [ ] Confirmed review blockers resolved with validation evidence
+
+### Performance
+H20 results (pytest benchmark/test_<op>.py -s):
+
+| overload | shape | dtype | baseline latency (unit) | candidate latency (same unit) | speedup |
+|---|---|---|---|---|---|
+| <overload> | <from full output> | <dtype> | <measured> | <measured> | <ratio> |
+
+Test commit: <verified commit SHA>. H20 environment: <GPU and software versions>.
+Acceptance rule: <documented per-case or aggregation rule>. Measured result: <value(s)> (threshold 0.8).
+Accuracy: <executed cases, skips, and package-baseline comparison evidence>.
+Command/harness settings: <actual invocation, warmup and measured operation scope>.
+Evidence: <accessible report/log location without private credentials; attach permitted data or embed tables if a local path is not accessible to reviewers>.
+Relevant limitations/nonblocking findings: <only supported observations; no invented all-backend claims>.
+```
+
+Fill performance/accuracy claims and progress checkboxes only from actual evidence. If acceptance is unresolved or H20 testing incomplete, prepare a local draft but do not submit it as passing.

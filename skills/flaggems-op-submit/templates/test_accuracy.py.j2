@@ -1,0 +1,64 @@
+# Template: tests/test_<op>.py
+
+This is a starting snippet for a functional, single-output operator, not a complete test suite. Substitute the operator, supported dtype list, reference call and input cases from its contract/acceptance matrix. Inspect current infra-ci test helpers before use; inplace, out and multiple-output APIs need the checks below.
+
+```python
+# Copyright 2026, The FlagOS Contributors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import pytest
+import torch
+
+import flag_gems
+
+from . import accuracy_utils as utils
+from . import conftest as cfg
+
+# Replace with the dtypes supported by this operator/reference and required by acceptance.
+<OP>_DTYPES = utils.FLOAT_DTYPES
+
+if cfg.QUICK_MODE:
+    <OP>_SHAPES = [(2, 3)]
+else:
+    <OP>_SHAPES = [
+        (),
+        (1,),
+        (1024, 1024),
+        (20, 320, 15),
+    ]
+
+
+@pytest.mark.<op>
+@pytest.mark.parametrize("shape", <OP>_SHAPES)
+@pytest.mark.parametrize("dtype", <OP>_DTYPES)
+def test_accuracy_<op>(shape, dtype):
+    inp = torch.randn(shape, dtype=dtype, device=flag_gems.device)
+    ref_inp = utils.to_reference(inp)
+
+    ref_out = torch.<op>(ref_inp)
+    res_out = flag_gems.<op>(inp)
+
+    utils.gems_assert_close(res_out, ref_out, dtype)
+```
+
+Required adaptations:
+- Define `<OP>_DTYPES` from supported operator/reference dtypes and required acceptance coverage. Do not default all CUDA tests to fp32; include fp16/bf16/int/bool where applicable. The sample shapes are placeholders for operator-specific inputs, not a universal suite
+- Default to direct `flag_gems.<op>(inp)` and verify current CI plus actual dispatch. Do not introduce/remove `use_gems()` solely because an older review used that style
+- Map every included overload, actual dispatch branch, relevant layout/shape and dtype class to test IDs. Reuse current shared shape definitions when applicable. QUICK_MODE is a smoke subset unless it satisfies the complete required matrix
+- Add deterministic boundary cases where meaningful: empty/scalar, zero/sign changes, NaN/Inf, domain endpoints and algorithm segment boundaries. Match expected errors/NaNs to the exact API; the random-input example alone is insufficient
+- For out variants, use the matching marker/alias and validate returned identity plus output-buffer values, resize/casting rules and supported aliasing
+- For inplace, make independent candidate/reference inputs before either call; reference helpers may alias. Assert required identity AND compare modified input values with the reference. Do not assert that every input must change, since some are valid fixed points
+- For tuple/list outputs, validate every meaningful component with the appropriate tolerances or mathematical invariants. For views/copies, check required storage sharing, shape and stride behavior
+- Noncontiguous tests must actually create a noncontiguous tensor and reach the intended path; `.transpose(0, -1)` on a scalar/1D tensor is not a universal construction
+- Use meaningful exception predicates (`all(...)` where intended), never a bare generator object in `assert`. Record justified skips; skipping required cases leaves acceptance incomplete

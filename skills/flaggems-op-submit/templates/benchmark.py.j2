@@ -1,0 +1,70 @@
+# Template: benchmark/test_<op>.py
+
+Two reference snippets, not complete suites. Pick by operator contract and current harness API; see benchmark/test_addmv.py (2D), test_diagonal_copy.py (custom class), test_detach_copy.py (unary pointwise) on infra-ci. Use the full current license header rather than the abbreviated header below.
+
+## Variant A — generic unary/pointwise
+
+```python
+# Copyright 2026, The FlagOS Contributors.
+# ... (Apache-2.0 header)
+
+import pytest
+import torch
+
+from . import base, consts
+
+
+@pytest.mark.<op>
+def test_<op>():
+    bench = base.UnaryPointwiseBenchmark(
+        op_name="<op>",
+        torch_op=torch.<op>,
+        dtypes=consts.FLOAT_DTYPES,
+    )
+    bench.run()
+```
+
+## Variant B — custom inputs (multi-arg ops)
+
+```python
+from typing import Generator
+
+import pytest
+import torch
+
+from . import base, consts
+
+
+def _input_fn(m, n, cur_dtype, device):
+    mat = torch.randn([m, n], dtype=cur_dtype, device=device)
+    vec = torch.randn([n], dtype=cur_dtype, device=device)
+    yield mat, vec
+
+
+class <Op>Benchmark(base.GenericBenchmark2DOnly):
+    def set_more_shapes(self):
+        return []
+
+    def get_input_iter(self, dtype) -> Generator:
+        for m, n in self.shapes:
+            yield from _input_fn(m, n, dtype, self.device)
+
+
+@pytest.mark.<op>
+def test_<op>():
+    bench = <Op>Benchmark(
+        op_name="<op>",
+        torch_op=torch.<op>,
+        dtypes=consts.FLOAT_DTYPES,
+    )
+    bench.run()
+```
+
+Rules:
+- One test function per included overload (`@pytest.mark.<op>` and `@pytest.mark.<op>_out` when applicable)
+- Out variant uses the `...OutBenchmark` class or passes `out=` in the yielded kwargs dict
+- `torch_op` must be the ATen op (`torch.ops.aten.<op>` when `torch.<op>` doesn't resolve)
+- Verify the harness's implementation resolver/callback points to the submitted operator. Configure an explicit callback such as `gems_op` only when supported/needed by the current API; do not assume `op_name` alone proves dispatch
+- Reference and candidate must perform equivalent work, including forward/backward scope, all outputs and the allocation/input-reset policy. Do not benchmark a fabricated inplace variant if the reference has no such contract
+- For mutating operations, use equivalent fresh/reset inputs according to the harness policy. Include relevant asynchronous work and follow warmup/synchronization conventions
+- Adapt input shapes/dtypes to the required cases; preserve the complete per-case latencies, units, speedups, command, environment and test commit. Missing or invalid rows cannot be repaired by writing an aggregate into the PR

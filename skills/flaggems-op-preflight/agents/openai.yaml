@@ -1,0 +1,4 @@
+interface:
+  display_name: "算子生成前校验"
+  short_description: "生成前核对算子语义、注册风险、覆盖矩阵与性能口径，形成任务规格"
+  default_prompt: "使用 $flaggems-op-preflight 校验当前算子需求，输出生成规格、测试矩阵和待确认项。"

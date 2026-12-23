@@ -45,6 +45,8 @@ CI 的 code-style job 是 `pre-commit run --all-files`。**优先跑 pre-commit 
 cd $REPO_DIR && pre-commit run --files <changed-py-files>
 ```
 
+### 5.1 pre-commit 跑不起来时的降级路径（已实测）
+
 hook 环境装不上（镜像源 403、网络受限）才降级为逐工具等价命令，**逐 flag 对齐** .pre-commit-config.yaml 的 pin：
 
 ```bash
@@ -54,6 +56,61 @@ python -m flake8 --ignore=F405,E731,W503,E203,E701,E704 --max-line-length=120 <f
 ```
 
 降级时要声明"pre-commit 未跑，以下为逐工具等价"，且其他 hook（如 fullwidth-punct、sort-exports）若不在降级清单里，单独补跑对应 ci_check。
+
+### 5.2 让 pre-commit 真跑起来（gitcode 403 的诊断与绕行）
+
+**表象**：pre-commit 初始化报 `CONNECT tunnel failed, response 403`，hook 环境建不起来。
+**根因**（2026-12 实测）：环境的 git 全局配置了 HTTP 代理（`git config --global --get-all http.proxy`），该代理**能通 github.com，但对 gitcode.com 返回 403**——而仓库的 `.pre-commit-config.yaml` 把 hook 仓库都托管在 gitcode 镜像源上。
+
+诊断顺序：
+
+```bash
+# 1. 看代理配置
+git config --global --get-all http.proxy
+# 2. 分别测两个源
+timeout 20 git ls-remote https://github.com/pre-commit/pre-commit-hooks.git HEAD
+timeout 20 git ls-remote https://gitcode.com/gh_mirrors/pr/pre-commit-hooks.git HEAD
+```
+
+若 github 通、gitcode 403 → 代理选择性拒绝，有绕行方案（5.3）；两者都不通 → 无解，只能降级为逐工具等价（5.1）。
+
+### 5.3 绕行：把 hook 源切回 github 原始仓库
+
+前提是 5.2 里 github 通、gitcode 不通。做法：**不改 repo 的 `.pre-commit-config.yaml`**（那是 CI 的定义，不能为本地方便而改），把改了 URL 的副本写到 repo 外，用 `--config` 指定：
+
+```bash
+mkdir -p /tmp/<task-id> && sed \
+  -e 's|https://gitcode.com/gh_mirrors/pr/pre-commit-hooks.git|https://github.com/pre-commit/pre-commit-hooks.git|' \
+  -e 's|https://gitcode.com/pre-commit-clang/mirrors-clang-format|https://github.com/pre-commit/mirrors-clang-format|' \
+  -e 's|https://gitcode.com/GitHub_Trending/is/isort|https://github.com/PyCQA/isort.git|' \
+  -e 's|https://gitcode.com/GitHub_Trending/bl/black|https://github.com/psf/black.git|' \
+  .pre-commit-config.yaml > /tmp/<task-id>/local-pre-commit-config.yaml
+
+pre-commit run --config /tmp/<task-id>/local-pre-commit-config.yaml --files <changed-py-files>
+```
+
+这样跑出来的才是 pre-commit 框架本身（包括 hook 环境创建、hook 间顺序、每个 hook 的真实输入），不再是"逐工具等价"。
+
+### 5.4 降级时的版本 pin 对齐（实测可行路径）
+
+本环境直连 pypi 带宽极低（~20KB/s），首次 `pip install black==26.5.1` 因传输超时失败——这是网络抖动不是权限问题，**重试即可成功**。可行流程：
+
+```bash
+# 1. 先下载 wheel（带依赖，重试到成功）
+pip download "black==26.5.1" -d /tmp/piptest
+pip download "isort==5.12.0" -d /tmp/piptest
+# 2. 离线安装 pinned 版本
+pip install --no-index --find-links /tmp/piptest black==26.5.1 isort==5.12.0
+# 3. 装好后必须 --version 确认，再重跑 check
+black --version && isort --version-number
+```
+
+踩过的坑：
+- `pip download <pkg>==<ver> --no-deps` 只拉主包，`pip install --no-index` 时缺依赖（如 pathspec）报 "No matching distribution found"——去 `--no-deps` 重下即可。
+- 本机 Python 3.12 跑 black 26.5.1 会出 "cannot parse code formatted for Python 3.15" 警告——是 target-version 提示，不影响 `--check` 判定，不要据此回退版本。
+- pin 版本装好后，之前用旧版本跑过的 lint 结论作废，**必须用 pinned 版本重跑**。
+
+版本差异的残余风险评估：对"单文件、少数字符串文案改动"，black/isort 新旧版本格式化输出一致，风险接近零；但**绝对确证只有 push 后 CI 实跑**，本地这套定位是提前拦截，CI 结果是最终裁决。
 
 ## 6. rule-check（逐条 exit code）
 
