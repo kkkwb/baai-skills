@@ -114,3 +114,29 @@
 - 识别信号：gh auth status 报 invalid token；logs API 403 "Must have admin rights to Repository"。
 - 处方：① 让用户用自己有效 token 登录（`gh auth login`），PR 作者若无上游权限仍可能 403——但若用户账户有权限即可直接 `gh api .../jobs/<id>/logs`；② 无凭证时代的替代证据链：check-run annotations、job steps 粒度的 conclusion、job 起止时间推断 fail-fast 位置、`/test <op>:<runner>` PR 评论触发 on-demand 运行（报告以 bot 评论公开可读）。
 - 证据：用户提供 kkkwb token 后 `gh api repos/flagos-ai/FlagGems/actions/jobs/157406661505/logs` 成功（1279 行），日志直接给出失败测试与断言明细。
+
+## 2026-12-28 Ascend in-place 自 alias 路径的 mis-lowering（语义边界 + CI 结构）
+
+- 现象：PR #12905 的 `test_heaviside_[0.0-same-dtype1-shape0]` 在 Ascend 上挂。PR 先后用两种 kernel（raw 单次 cast @09ac42d / generated nested-where @b6999dd）都挂同一用例，失败特征相同：`x>0` 位置输出 1 正确，`x<0` 位置输出 `values` 原值（应为 0）。float16（dtype0）3 shape 全过，float32（dtype1）首例即挂（per-PR `-x` fail-fast）。
+- 根因：不是 kernel 表达式形式的问题（两种形式都中招），而是 **in-place 自 alias**（输出 buffer 与输入 buffer 同一块内存）在 Ascend 后端的特化路径上 mis-lower。非 in-place 的 `heaviside`/`heaviside_out`（同一 `heaviside_func` kernel、独立输出 buffer）在 Ascend 上 610 例全绿。
+- 识别信号：in-place 算子在 Ascend 上挂、非 in-place 同 kernel 全过、失败输出在 else 分支位置等于另一个操作数的原值；`out0=x_contig` / 手写 kernel store 回输入指针这类调用方式。
+- 处方：in-place 入口改为"写独立 out buffer → copy 回 self"，与非 in-place 路径同源（同一 kernel + 独立输出）。不要在两种 kernel 表达式形式之间来回切换——都依赖同一比较分支，都会中招。
+- 证据：commit 21ee267226；本地 H100 上 heaviside+heaviside_ 全量 1111 passed、quick-cpu 1051 passed、NaN/inf/-0.0/0.0/标量 values/广播 values/non-contiguous self 语义抽查 0 fails、精确失败节点 1 passed。Ascend 侧待 CI 背书。
+
+## 2026-12-30 Ascend override 缺整型守卫：special_logit_out（backend override 差异）
+
+- 现象：PR #13456 `test_special_logit_out_small_int_rejected[dtype0]`（int8）在 ascend-cann900 job "DID NOT RAISE TypeError"；nvidia job 全绿。
+- 根因：`_ascend/ops/special_logit_out.py` 的 override 完全无前置守卫（无 isinstance、无 is_floating_point、无 out shape/dtype 校验），int8 直接流入 Triton kernel 静默计算。同目录 `special_logit.py`（非 out）有完整守卫，通用 `src/flag_gems/ops/special_logit.py` 也有——是生成/编写时漏掉，不是有意设计。典型的"backend override 只接管了入口但守卫未同步"。
+- 处方：逐字对齐同目录/通用实现的守卫措辞补齐（TypeError for 非浮点输入与 out dtype 不匹配、ValueError for shape 不匹配）；不引入新风格。
+- 证据：修复后 CPU 侧 direct-module 验证 int8/uint8/非 tensor/out dtype/shape 五类输入全部按预期 raise；GPU fp32 out-path 回归通过；`tests/test_special_logit.py` 70 passed。
+- 排查方法扩展（确认是否还有其他遗漏位置）：① 看 CI job 用 `-x`（"stopping after 1 failures"）判断是否有被遮住的失败；② grep 同 op 家族在**所有 backend** 的 override（kunlunxin 的 out 变体委托同一 _impl，自带守卫——override 不一定都是独立实现）；③ 新增测例中哪些被 skip 门（`device != "cuda"`）挡住、哪些真正在失败后端上跑。
+- 关联但范围外的备案：Ascend 的 `less_equal_.py`/`less_equal_scalar_.py` override 同样缺 fp8 守卫（通用 `ops/less_equal_.py:58-63` 有），但对应测例是 CUDA 门控的，本 PR CI 不会触发，不夹带。
+
+## 2026-12-30 重跑（attempt 2+）后 check-run 结论按 attempt 覆盖：必须按 attempt 取历史 job 列表
+
+- 现象：PR #13445 的 `gh pr checks` 只显示 `triton-test / test: pending`、无 `unittest-required` 红项，容易误判"还在排队、没有失败"；但 PR 实际 check fail。
+- 根因：unit-test workflow 被 re-run（attempt 2）后，`statusCheckRollup`/`gh pr checks` 反映的是**最新 attempt**的 job 状态；attempt 1 中失败的 job（含聚合门 `unittest-required`）只在 attempt 1 的 job 列表里，聚合 gate 的红被 attempt 2 的 QUEUED 态覆盖成 pending。skill 决策树里"unittest-required 红但其他 check 绿"的判定特征在重跑场景下失真。
+- 识别信号：workflow run 顶部 `status: queued` 且 `run_attempt >= 2`；`gh api .../actions/runs/<id>` 的 conclusion 为 null；rollup 里出现"从没在当前 rollup 中红过"的 gate。
+- 处方：先查 `run_attempt`；`> 1` 时用 `gh api .../actions/runs/<id>/attempts/<n>/jobs` 逐 attempt 取 job 列表找失败 job，再 `gh api .../actions/jobs/<job-id>/logs` 取对应日志。不要只看 rollup。
+- 证据：run 52684784818 attempt=1 `triton-test / test`(job 163049436439) failure + `unittest-required`(163150653099) failure；attempt=2 rollup 只显示 QUEUED。logs API 返回终端转义序列时需 `--allow-escape-sequences`，否则输出被整体替换为提示行（1 行假日志）。
+- 关联：[[fork 场景下 CI 日志获取的可行路径]]（token 可用时 job logs 直取的路径本文补充了转义序列陷阱）。
